@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>wasm-bindgen Performance Test</title>
+    <style>
+        body { font-family: monospace; padding: 20px; max-width: 800px; margin: 0 auto; }
+        .result { margin: 10px 0; padding: 10px; background: #f0f0f0; border-radius: 4px; }
+        button { padding: 10px 20px; margin: 5px; font-size: 16px; cursor: pointer; }
+        button.active { background: #4CAF50; color: white; }
+        #status { padding: 10px; margin: 10px 0; background: #e0e0e0; border-radius: 4px; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: right; }
+        th { background: #f5f5f5; }
+        .faster { background: #ccffcc; }
+        .slower { background: #ffcccc; }
+    </style>
+</head>
+<body>
+    <h1>wasm-bindgen Performance Test</h1>
+    <p>Compare performance between 0.2.106 and 0.2.107</p>
+    
+    <div>
+        <button id="btn106" onclick="runTest('0.2.106')">Test 0.2.106</button>
+        <button id="btn107" onclick="runTest('0.2.107')">Test 0.2.107</button>
+        <button onclick="compareResults()">Compare</button>
+    </div>
+    
+    <div id="status">Ready</div>
+    <div id="results"></div>
+
+    <script type="module">
+        const results = {
+            '0.2.106': null,
+            '0.2.107': null
+        };
+
+        function benchmark(name, fn, iterations = 100000) {
+            // Warmup
+            for (let i = 0; i < 1000; i++) fn();
+
+            const start = performance.now();
+            for (let i = 0; i < iterations; i++) fn();
+            const end = performance.now();
+            
+            const time = end - start;
+            const opsPerSec = Math.round(iterations / time * 1000);
+            
+            return { name, time: Math.round(time * 100) / 100, iterations, opsPerSec };
+        }
+
+        async function runTest(version) {
+            const status = document.getElementById('status');
+            status.textContent = `Loading wasm-bindgen ${version}...`;
+
+            try {
+                // Use version without dots for filename (106 or 107)
+                const ver = version.replace(/\./g, '').slice(-3);
+                // Dynamically import the correct version
+                const module = await import(`./pkg/wasm_perf_test_${ver}.js`);
+                // Pass the wasm file path explicitly
+                await module.default(`./pkg/wasm_perf_test_${ver}_bg.wasm`);
+                
+                status.textContent = `Running benchmarks for ${version}...`;
+                await new Promise(r => setTimeout(r, 100)); // Let UI update
+
+                const testResults = [];
+                
+                // Test 1: Simple function calls
+                testResults.push(benchmark('add(1, 2)', () => module.add(1, 2), 1000000));
+                
+                // Test 2: Recursive function  
+                testResults.push(benchmark('fibonacci(20)', () => module.fibonacci(20), 1000));
+                
+                // Test 3: Object creation and method calls
+                testResults.push(benchmark('Counter ops', () => {
+                    const counter = new module.Counter();
+                    for (let i = 0; i < 10; i++) counter.increment();
+                    const val = counter.get();
+                    counter.free();
+                    return val;
+                }, 100000));
+                
+                // Test 4: String processing
+                testResults.push(benchmark('process_string', () => module.process_string('hello world'), 100000));
+
+                results[version] = testResults;
+                
+                status.textContent = `Completed ${version}!`;
+                // Use ver which already has dots removed
+                document.getElementById(`btn${ver}`).classList.add('active');
+                
+                displayResults();
+                
+            } catch (e) {
+                status.textContent = `Error: ${e.message}`;
+                console.error(e);
+            }
+        }
+
+        function displayResults() {
+            const div = document.getElementById('results');
+            let html = '<h2>Results</h2>';
+            
+            for (const [version, data] of Object.entries(results)) {
+                if (!data) continue;
+                html += `<h3>wasm-bindgen ${version}</h3><table>`;
+                html += '<tr><th>Test</th><th>Time (ms)</th><th>Ops/sec</th></tr>';
+                for (const r of data) {
+                    html += `<tr><td>${r.name}</td><td>${r.time}</td><td>${r.opsPerSec.toLocaleString()}</td></tr>`;
+                }
+                html += '</table>';
+            }
+            
+            div.innerHTML = html;
+        }
+
+        function compareResults() {
+            if (!results['0.2.106'] || !results['0.2.107']) {
+                alert('Please run both tests first!');
+                return;
+            }
+
+            const div = document.getElementById('results');
+            let html = '<h2>Comparison (0.2.106 vs 0.2.107)</h2>';
+            html += '<table><tr><th>Test</th><th>0.2.106 ops/s</th><th>0.2.107 ops/s</th><th>Diff</th></tr>';
+            
+            for (let i = 0; i < results['0.2.106'].length; i++) {
+                const r106 = results['0.2.106'][i];
+                const r107 = results['0.2.107'][i];
+                const diff = ((r107.opsPerSec - r106.opsPerSec) / r106.opsPerSec * 100).toFixed(1);
+                const cls = parseFloat(diff) < -5 ? 'slower' : parseFloat(diff) > 5 ? 'faster' : '';
+                html += `<tr class="${cls}">
+                    <td>${r106.name}</td>
+                    <td>${r106.opsPerSec.toLocaleString()}</td>
+                    <td>${r107.opsPerSec.toLocaleString()}</td>
+                    <td>${diff}%</td>
+                </tr>`;
+            }
+            html += '</table>';
+            
+            // Summary
+            const avgDiff = results['0.2.106'].reduce((sum, r, i) => {
+                return sum + (results['0.2.107'][i].opsPerSec - r.opsPerSec) / r.opsPerSec;
+            }, 0) / results['0.2.106'].length * 100;
+            
+            html += `<p><strong>Average performance change: ${avgDiff.toFixed(1)}%</strong></p>`;
+            
+            div.innerHTML = html;
+            
+            console.log('=== Results for Issue Report ===');
+            console.log(JSON.stringify({ '0.2.106': results['0.2.106'], '0.2.107': results['0.2.107'] }, null, 2));
+        }
+
+        // Expose functions globally
+        window.runTest = runTest;
+        window.compareResults = compareResults;
+    </script>
+</body>
+</html>
